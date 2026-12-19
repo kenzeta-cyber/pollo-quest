@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pollo Quest — Mini RPG Cooperativo Online</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐣</text></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <!-- Game Canvas -->
+  <canvas id="gameCanvas"></canvas>
+
+  <!-- Lobby Overlay -->
+  <div id="lobbyOverlay" class="overlay">
+    <div class="lobby-card">
+      <div class="lobby-header">
+        <div class="badge-pill">🐣 Cooperativo Online · WebRTC</div>
+        <h1>Pollo Quest</h1>
+        <p class="subtitle">Mini RPG de acción en tiempo real — ¡Explora, sube de nivel y vence al Rey Zorro con tu amigo!</p>
+      </div>
+
+      <div class="lobby-grid">
+        <!-- Left: Chick Customizer -->
+        <div class="panel customizer-panel">
+          <div class="preview-stage">
+            <canvas id="previewCanvas" width="180" height="160"></canvas>
+            <div class="preview-hint">Arrastra o haz clic para girar tu pollito</div>
+          </div>
+
+          <div class="field">
+            <label for="playerNameInput">Nombre del Pollo</label>
+            <input id="playerNameInput" type="text" maxlength="14" value="Pollito" placeholder="Tu nombre..." />
+          </div>
+
+          <div class="field">
+            <label>Clase RPG</label>
+            <div class="class-grid" id="classSelector">
+              <button type="button" class="class-btn active" data-class="knight">
+                <span class="class-icon">⚔️</span>
+                <span class="class-name">Caballero</span>
+                <span class="class-desc">Espada + Giro</span>
+              </button>
+              <button type="button" class="class-btn" data-class="mage">
+                <span class="class-icon">✨</span>
+                <span class="class-name">Mago</span>
+                <span class="class-desc">Orbes + Curar</span>
+              </button>
+              <button type="button" class="class-btn" data-class="archer">
+                <span class="class-icon">🏹</span>
+                <span class="class-name">Arquero</span>
+                <span class="class-desc">Semillas + Ráfaga</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label>Color de Plastilina</label>
+              <div class="swatch-row" id="colorSelector">
+                <button type="button" class="swatch active" data-color="classic" style="--c:#F5D826" title="Amarillo Clásico"></button>
+                <button type="button" class="swatch" data-color="peach" style="--c:#FFB86C" title="Durazno"></button>
+                <button type="button" class="swatch" data-color="mint" style="--c:#7EE8A8" title="Menta"></button>
+                <button type="button" class="swatch" data-color="sky" style="--c:#7CCBFF" title="Celeste"></button>
+                <button type="button" class="swatch" data-color="lavender" style="--c:#C8A2FF" title="Lavanda"></button>
+                <button type="button" class="swatch" data-color="cream" style="--c:#FFF3D1" title="Crema"></button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Sombrero</label>
+              <div class="hat-row" id="hatSelector">
+                <button type="button" class="hat-btn active" data-hat="none" title="Sin sombrero">🐣</button>
+                <button type="button" class="hat-btn" data-hat="crown" title="Corona">👑</button>
+                <button type="button" class="hat-btn" data-hat="leaf" title="Hojita">🌱</button>
+                <button type="button" class="hat-btn" data-hat="bandana" title="Bandana">🎀</button>
+                <button type="button" class="hat-btn" data-hat="wizard" title="Mago">🧙</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Multiplayer / Play -->
+        <div class="panel play-panel">
+          <h2>Jugar con un amigo</h2>
+          <p class="panel-desc">Crea una sala y pásale el código o el enlace a tu amigo. ¡Puede entrar incluso cuando ya estés jugando!</p>
+
+          <button id="createRoomBtn" class="btn btn-primary btn-lg">
+            <span>🌐</span> Crear Sala Online (Host)
+          </button>
+
+          <div class="divider"><span>o únete a una sala</span></div>
+
+          <div class="join-box">
+            <input id="roomCodeInput" type="text" maxlength="10" placeholder="Código (ej: 4829)" autocomplete="off" />
+            <button id="joinRoomBtn" class="btn btn-secondary">Unirse</button>
+          </div>
+
+          <div id="netStatus" class="net-status hidden"></div>
+
+          <div class="divider"><span>modo práctica</span></div>
+
+          <button id="soloBtn" class="btn btn-ghost">
+            <span>🎮</span> Jugar Solo (Offline)
+          </button>
+
+          <div class="controls-card">
+            <div class="controls-title">Controles</div>
+            <div class="controls-list">
+              <span><kbd>WASD</kbd> / Flechas: Mover</span>
+              <span><kbd>Click</kbd> / <kbd>J</kbd>: Atacar</span>
+              <span><kbd>Espacio</kbd> / <kbd>Click Der</kbd>: Especial</span>
+              <span><kbd>Shift</kbd>: Aleteo (Dash)</span>
+              <span><kbd>E</kbd>: Tienda · <kbd>1-4</kbd>: Emotes</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- In-Game HUD -->
+  <div id="hud" class="hud hidden">
+    <!-- Top Left: Player & Ally Cards -->
+    <div class="hud-top-left">
+      <div class="player-card" id="p1Card">
+        <div class="pc-head">
+          <span class="pc-name" id="hudP1Name">Pollito</span>
+          <span class="pc-lvl" id="hudP1Lvl">Nv. 1</span>
+        </div>
+        <div class="bar hp-bar"><div class="bar-fill" id="hudP1Hp"></div><span class="bar-text" id="hudP1HpText">100/100</span></div>
+        <div class="bar xp-bar"><div class="bar-fill" id="hudP1Xp"></div></div>
+        <div class="pc-meta">
+          <span id="hudGold">🌽 0</span>
+          <span id="hudZone">🏡 Aldea del Nido</span>
+        </div>
+      </div>
+
+      <div class="player-card ally-card hidden" id="p2Card">
+        <div class="pc-head">
+          <span class="pc-name" id="hudP2Name">Amigo</span>
+          <span class="pc-lvl" id="hudP2Lvl">Nv. 1</span>
+        </div>
+        <div class="bar hp-bar"><div class="bar-fill" id="hudP2Hp"></div><span class="bar-text" id="hudP2HpText">100/100</span></div>
+        <div class="pc-meta">
+          <span id="hudP2State">🟢 Conectado</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top Center: Quest & Boss Bar -->
+    <div class="hud-top-center">
+      <div class="quest-banner" id="questBanner">
+        <span class="quest-icon">📜</span>
+        <span id="questText">Explora la Pradera y sube a Nv. 2 para retar al Rey Zorro</span>
+      </div>
+      <div class="boss-bar-wrap hidden" id="bossBarWrap">
+        <div class="boss-title" id="bossTitle">🦊 REY ZORRO DE PLASTILINA</div>
+        <div class="bar boss-bar"><div class="bar-fill" id="bossHpFill"></div><span class="bar-text" id="bossHpText">500/500</span></div>
+      </div>
+    </div>
+
+    <!-- Top Right: Room Controls + Minimap -->
+    <div class="hud-top-right">
+      <div class="room-pill" id="roomPill">
+        <span id="roomPillText">Solo</span>
+        <button id="copyInviteBtn" class="mini-btn hidden" title="Copiar enlace de invitación">📋 Invitar</button>
+        <button id="muteBtn" class="mini-btn" title="Sonido">🔊</button>
+        <button id="shopToggleBtn" class="mini-btn" title="Tienda de Mejoras (E)">🛠️ Tienda</button>
+      </div>
+      <canvas id="minimapCanvas" width="148" height="112"></canvas>
+    </div>
+
+    <!-- Bottom Center: Ability Hotbar & Emotes -->
+    <div class="hud-bottom">
+      <div class="ability-slot" id="slotAttack">
+        <span class="slot-key">Click</span>
+        <span class="slot-icon" id="attackIcon">⚔️</span>
+        <span class="slot-label">Atacar</span>
+      </div>
+      <div class="ability-slot" id="slotSpecial">
+        <span class="slot-key">Espacio</span>
+        <span class="slot-icon" id="specialIcon">🌀</span>
+        <span class="slot-label" id="specialLabel">Especial</span>
+        <div class="cooldown-mask" id="specialCd"></div>
+      </div>
+      <div class="ability-slot" id="slotDash">
+        <span class="slot-key">Shift</span>
+        <span class="slot-icon">🪽</span>
+        <span class="slot-label">Aleteo</span>
+        <div class="cooldown-mask" id="dashCd"></div>
+      </div>
+      <div class="emote-strip">
+        <button class="emote-btn" data-emote="1" title="Tecla 1">🐤 ¡Pío!</button>
+        <button class="emote-btn" data-emote="2" title="Tecla 2">🆘 ¡Ayuda!</button>
+        <button class="emote-btn" data-emote="3" title="Tecla 3">⚔️ ¡Vamos!</button>
+        <button class="emote-btn" data-emote="4" title="Tecla 4">💛</button>
+      </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div id="toastContainer" class="toast-container"></div>
+  </div>
+
+  <!-- Upgrade Shop Modal -->
+  <div id="shopModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🛠️ Yunque del Gallo Herrero</h2>
+        <button id="closeShopBtn" class="close-btn">✕</button>
+      </div>
+      <p class="modal-sub">Gasta tu Maíz Dorado (<strong id="shopGoldText">🌽 0</strong>) para mejorar a tu pollito.</p>
+      <div class="shop-items">
+        <div class="shop-item">
+          <div class="si-info">
+            <div class="si-title">⚔️ Pico y Arma Afilada <span id="upgAtkLvl" class="si-lvl">Nv. 0</span></div>
+            <div class="si-desc">+5 de daño base en todos tus ataques y habilidades.</div>
+          </div>
+          <button class="btn btn-primary shop-buy" data-upgrade="atk" id="buyAtkBtn">🌽 25</button>
+        </div>
+        <div class="shop-item">
+          <div class="si-info">
+            <div class="si-title">❤️ Plastilina Reforzada <span id="upgHpLvl" class="si-lvl">Nv. 0</span></div>
+            <div class="si-desc">+25 Vida Máxima y te cura al instante.</div>
+          </div>
+          <button class="btn btn-primary shop-buy" data-upgrade="hp" id="buyHpBtn">🌽 25</button>
+        </div>
+        <div class="shop-item">
+          <div class="si-info">
+            <div class="si-title">🪽 Patitas Veloz <span id="upgSpdLvl" class="si-lvl">Nv. 0</span></div>
+            <div class="si-desc">+12% velocidad de movimiento y aleteo más rápido.</div>
+          </div>
+          <button class="btn btn-primary shop-buy" data-upgrade="spd" id="buySpdBtn">🌽 30</button>
+        </div>
+        <div class="shop-item">
+          <div class="si-info">
+            <div class="si-title">🥣 Semilla Mágica (Poción)</div>
+            <div class="si-desc">Recupera 100% de vida para ti y tu compañero al instante.</div>
+          </div>
+          <button class="btn btn-secondary shop-buy" data-upgrade="heal" id="buyHealBtn">🌽 15</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Touch Controls (Mobile/Tablet) -->
+  <div id="touchControls" class="touch-controls hidden">
+    <div id="joystickZone" class="joystick-zone">
+      <div id="joystickBase" class="joystick-base">
+        <div id="joystickKnob" class="joystick-knob"></div>
+      </div>
+    </div>
+    <div class="touch-actions">
+      <button id="touchAttack" class="touch-btn touch-atk">⚔️</button>
+      <button id="touchSpecial" class="touch-btn touch-spc">✨</button>
+      <button id="touchDash" class="touch-btn touch-dsh">🪽</button>
+    </div>
+  </div>
+
+  <script src="js/audio.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/net.js"></script>
+  <script src="js/game.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
