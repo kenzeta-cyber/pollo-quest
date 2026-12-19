@@ -151,14 +151,17 @@
       </div>
     </div>
 
-    <!-- Top Center: Quest & Boss Bar -->
+    <!-- Top Center: Wave Status, Next Wave Button & Boss Bar -->
     <div class="hud-top-center">
-      <div class="quest-banner" id="questBanner">
-        <span class="quest-icon">📜</span>
-        <span id="questText">Explora la Pradera y sube a Nv. 2 para retar al Rey Zorro</span>
+      <div class="quest-banner" id="waveBanner">
+        <span id="waveText">🏡 ¡Listos! Pulsa "Comenzar Oleada 1"</span>
+      </div>
+      <div class="intermission-bar" id="intermissionBar">
+        <button id="openShopBannerBtn" class="btn btn-ghost intermission-btn">🛠️ Mejorar</button>
+        <button id="nextWaveBtn" class="btn btn-secondary intermission-btn">⚔️ Comenzar Oleada 1</button>
       </div>
       <div class="boss-bar-wrap hidden" id="bossBarWrap">
-        <div class="boss-title" id="bossTitle">🦊 REY ZORRO DE PLASTILINA</div>
+        <div class="boss-title" id="bossTitle">👑 REY ZORRO DE PLASTILINA</div>
         <div class="bar boss-bar"><div class="bar-fill" id="bossHpFill"></div><span class="bar-text" id="bossHpText">500/500</span></div>
       </div>
     </div>
@@ -234,6 +237,13 @@
             <div class="si-desc">+12% velocidad de movimiento y aleteo más rápido.</div>
           </div>
           <button class="btn btn-primary shop-buy" data-upgrade="spd" id="buySpdBtn">🌽 30</button>
+        </div>
+        <div class="shop-item">
+          <div class="si-info">
+            <div class="si-title">⚡ Plumas Ágiles <span id="upgCdrLvl" class="si-lvl">Nv. 0</span></div>
+            <div class="si-desc">-12% recarga en tu Habilidad Especial y Aleteo.</div>
+          </div>
+          <button class="btn btn-primary shop-buy" data-upgrade="cdr" id="buyCdrBtn">🌽 35</button>
         </div>
         <div class="shop-item">
           <div class="si-info">

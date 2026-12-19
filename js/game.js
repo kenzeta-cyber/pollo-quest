@@ -1,4 +1,4 @@
-// Core Authoritative Real-Time Co-op RPG Engine for Pollo Quest
+// Core Authoritative Real-Time Co-op Wave RPG Engine for Pollo Quest
 window.GAME = (() => {
   const W = window.WORLD;
   const R = window.RENDERER;
@@ -25,10 +25,8 @@ window.GAME = (() => {
   let onHudUpdate = null;
   let onToast = null;
 
-  // Camera
   const cam = { x: 800, y: 900 };
 
-  // Local input state
   const localInput = {
     dx: 0,
     dy: 0,
@@ -38,7 +36,6 @@ window.GAME = (() => {
     dash: false
   };
 
-  // Remote guest input (stored on host)
   const guestInput = {
     dx: 0,
     dy: 0,
@@ -48,8 +45,9 @@ window.GAME = (() => {
     dash: false
   };
 
-  // Authoritative game state
   let state = createEmptyState();
+  let spawnQueue = [];
+  let spawnTimer = 0;
 
   function createEmptyState() {
     return {
@@ -58,10 +56,13 @@ window.GAME = (() => {
       projectiles: [],
       loot: [],
       effects: [],
+      wave: 0,
+      phase: 'intermission', // 'intermission' | 'wave'
+      waveTotal: 0,
+      waveRemaining: 0,
       bossTier: 1,
-      bossDefeatedCount: 0,
-      bossRespawnTimer: 0,
-      questText: 'Explora la Pradera (Oeste) y sube a Nv. 2 para retar al Rey Zorro (Norte)'
+      failedWave: false,
+      questText: '¡Preparados! Mejora tu pollito o pulsa "Comenzar Oleada 1"'
     };
   }
 
@@ -91,6 +92,7 @@ window.GAME = (() => {
       upgAtk: 0,
       upgHp: 0,
       upgSpd: 0,
+      upgCdr: 0,
       atkCd: 0,
       specialCd: 0,
       dashCd: 0,
@@ -126,17 +128,17 @@ window.GAME = (() => {
   function start(newMode, profile) {
     mode = newMode;
     state = createEmptyState();
+    spawnQueue = [];
+    spawnTimer = 0;
     simTime = 0;
     nextEntityId = 1;
 
     if (mode === 'guest') {
       localId = 'p2';
-      // Create placeholder player until first host snapshot arrives
       state.players.p2 = createPlayer('p2', profile, W.VILLAGE.x + 68, W.VILLAGE.y + 92);
     } else {
       localId = 'p1';
       state.players.p1 = createPlayer('p1', profile, W.VILLAGE.x - 68, W.VILLAGE.y + 92);
-      populateInitialWorld();
     }
 
     const me = state.players[localId];
@@ -155,18 +157,17 @@ window.GAME = (() => {
   function addGuestPlayer(profile) {
     if (mode !== 'host') return;
     const host = state.players.p1;
-    const sx = host ? host.x + 52 : W.VILLAGE.x + 50;
-    const sy = host ? host.y : W.VILLAGE.y + 55;
+    const sx = host ? host.x + 56 : W.VILLAGE.x + 68;
+    const sy = host ? host.y : W.VILLAGE.y + 92;
     state.players.p2 = createPlayer('p2', profile, sx, sy);
-    // Match host's level so friend can jump right into the action!
     if (host && host.lvl > 1) {
       state.players.p2.lvl = host.lvl;
       state.players.p2.maxHp += (host.lvl - 1) * 18;
       state.players.p2.hp = state.players.p2.maxHp;
       state.players.p2.xpNext = host.xpNext;
-      state.players.p2.gold = Math.floor(host.gold * 0.6);
+      state.players.p2.gold = Math.max(host.gold, state.wave * 25);
     }
-    toast(`🐣 ¡${state.players.p2.name} se unió a la aventura!`);
+    toast(`🐣 ¡${state.players.p2.name} se unió al equipo!`);
     S.chirp();
   }
 
@@ -177,74 +178,144 @@ window.GAME = (() => {
     }
   }
 
-  function populateInitialWorld() {
-    state.enemies = [];
-    for (let zi = 0; zi < W.SPAWN_ZONES.length; zi++) {
-      const z = W.SPAWN_ZONES[zi];
-      for (let i = 0; i < z.maxCount; i++) {
-        spawnZoneEnemy(zi);
+  // ===== Wave System =====
+  function buildWaveQueue(waveNum, playerCount) {
+    const queue = [];
+    const coopExtra = playerCount > 1 ? 2 : 0;
+
+    if (waveNum === 1) {
+      for (let i = 0; i < 5 + coopExtra; i++) queue.push('slime');
+    } else if (waveNum === 2) {
+      for (let i = 0; i < 5 + coopExtra; i++) queue.push('slime');
+      for (let i = 0; i < 3; i++) queue.push('worm');
+    } else if (waveNum === 3) {
+      for (let i = 0; i < 4; i++) queue.push('slime');
+      for (let i = 0; i < 4 + coopExtra; i++) queue.push('worm');
+      for (let i = 0; i < 3; i++) queue.push('spiky');
+    } else if (waveNum === 4) {
+      for (let i = 0; i < 3; i++) queue.push('worm');
+      for (let i = 0; i < 4 + coopExtra; i++) queue.push('spiky');
+      for (let i = 0; i < 4; i++) queue.push('fox');
+    } else if (waveNum % 5 === 0) {
+      // Boss Wave every 5 waves!
+      const bossCount = waveNum >= 15 ? 2 : 1;
+      for (let i = 0; i < bossCount; i++) queue.push('boss');
+      const escortCount = Math.min(14, 3 + Math.floor(waveNum * 0.7) + coopExtra);
+      const escortPool = ['worm', 'spiky', 'fox', 'fox'];
+      for (let i = 0; i < escortCount; i++) {
+        queue.push(escortPool[i % escortPool.length]);
+      }
+    } else {
+      const total = Math.min(34, 6 + waveNum * 2 + coopExtra);
+      const pool = waveNum < 8
+        ? ['slime', 'worm', 'worm', 'spiky', 'spiky', 'fox', 'fox']
+        : ['worm', 'spiky', 'spiky', 'fox', 'fox', 'fox'];
+      for (let i = 0; i < total; i++) {
+        queue.push(pool[Math.floor(Math.random() * pool.length)]);
       }
     }
-    spawnBoss();
+
+    // Shuffle non-boss enemies so composition feels lively, keep boss early
+    for (let i = queue.length - 1; i > 0; i--) {
+      if (queue[i] === 'boss') continue;
+      const j = Math.floor(Math.random() * (i + 1));
+      if (queue[j] === 'boss') continue;
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
+    return queue;
   }
 
-  function spawnZoneEnemy(zoneIdx) {
-    const z = W.SPAWN_ZONES[zoneIdx];
-    const type = z.types[Math.floor(Math.random() * z.types.length)];
+  function startNextWave() {
+    if (mode === 'guest') {
+      N.send({ type: 'startWave' });
+      return;
+    }
+    if (state.phase !== 'intermission') return;
+
+    state.wave += 1;
+    state.phase = 'wave';
+    state.failedWave = false;
+    state.bossTier = Math.max(1, Math.ceil(state.wave / 5));
+
+    const playerCount = Math.max(1, Object.keys(state.players).length);
+    spawnQueue = buildWaveQueue(state.wave, playerCount);
+    state.waveTotal = spawnQueue.length;
+    state.waveRemaining = spawnQueue.length;
+    spawnTimer = 0.25;
+
+    // Spawn an immediate first batch so action starts right away
+    const initialBatch = Math.min(3, spawnQueue.length);
+    for (let i = 0; i < initialBatch; i++) {
+      spawnWaveEnemy(spawnQueue.shift());
+    }
+
+    const isBossWave = state.wave % 5 === 0;
+    if (isBossWave) {
+      toast(`👑 ¡OLEADA JEFE ${state.wave}! ¡El Rey Zorro de Plastilina ha llegado!`);
+      playSfx('bossRoar');
+    } else {
+      toast(`⚔️ ¡Comienza la Oleada ${state.wave}! (${state.waveTotal} enemigos)`);
+      playSfx('chirp');
+    }
+  }
+
+  function spawnWaveEnemy(type) {
     const def = W.ENEMY_TYPES[type];
+    if (!def) return;
+
+    const playerCount = Math.max(1, Object.keys(state.players).length);
+    const w = state.wave;
+    const hpMult = (1 + (w - 1) * 0.22) * (playerCount > 1 ? 1.25 : 1);
+    const atkMult = 1 + (w - 1) * 0.14;
+    const spdMult = 1 + Math.min(0.45, (w - 1) * 0.035);
+    const rewardMult = 1 + (w - 1) * 0.12;
+
+    // Spawn around a perimeter ring outside the village so enemies march in from all sides
     const angle = Math.random() * Math.PI * 2;
-    const dist = Math.random() * z.r;
-    const x = Math.max(80, Math.min(W.WIDTH - 80, z.x + Math.cos(angle) * dist));
-    const y = Math.max(80, Math.min(W.HEIGHT - 80, z.y + Math.sin(angle) * dist));
+    const dist = def.isBoss ? 430 : 410 + Math.random() * 140;
+    const x = Math.max(80, Math.min(W.WIDTH - 80, W.VILLAGE.x + Math.cos(angle) * dist));
+    const y = Math.max(80, Math.min(W.HEIGHT - 80, W.VILLAGE.y + Math.sin(angle) * dist));
+
+    const maxHp = Math.round(def.hp * hpMult);
     state.enemies.push({
       id: nextEntityId++,
       type,
-      zoneIdx,
       x,
       y,
-      homeX: x,
-      homeY: y,
-      vx: 0,
-      vy: 0,
-      r: def.r,
-      hp: def.hp,
-      maxHp: def.hp,
-      atk: def.atk,
-      speed: def.speed,
-      atkCd: 0.5,
-      hurtFlash: 0,
-      isBoss: false,
-      wanderAngle: Math.random() * Math.PI * 2,
-      wanderTimer: 1 + Math.random() * 2
-    });
-  }
-
-  function spawnBoss() {
-    const def = W.ENEMY_TYPES.boss;
-    const tierMult = 1 + (state.bossTier - 1) * 0.45;
-    const maxHp = Math.round(def.hp * tierMult);
-    state.enemies.push({
-      id: nextEntityId++,
-      type: 'boss',
-      zoneIdx: -1,
-      x: W.BOSS_ARENA.x,
-      y: W.BOSS_ARENA.y,
-      homeX: W.BOSS_ARENA.x,
-      homeY: W.BOSS_ARENA.y,
       vx: 0,
       vy: 0,
       r: def.r,
       hp: maxHp,
       maxHp,
-      atk: Math.round(def.atk * (1 + (state.bossTier - 1) * 0.25)),
-      speed: def.speed,
-      atkCd: 1.5,
-      specialCd: 4.5,
+      atk: Math.round(def.atk * atkMult),
+      speed: def.speed * spdMult,
+      xpVal: Math.round(def.xp * rewardMult),
+      goldVal: Math.round(def.gold * rewardMult),
+      atkCd: 0.6,
+      specialCd: def.isBoss ? 4.2 : 0,
       telegraph: 0,
       telegraphRadius: 155,
       hurtFlash: 0,
-      isBoss: true
+      isBoss: !!def.isBoss
     });
+  }
+
+  function completeWave() {
+    state.phase = 'intermission';
+    state.projectiles = state.projectiles.filter((pr) => pr.ownerId !== 'enemy');
+    const bonusGold = 20 + state.wave * 10;
+
+    for (const p of Object.values(state.players)) {
+      p.downed = false;
+      p.reviveProgress = 0;
+      p.hp = p.maxHp;
+      p.gold += bonusGold;
+      hostAddEffect({ kind: 'ring', x: p.x, y: p.y, r: 78, color: '#FFE44D', dur: 0.7 });
+      hostAddEffect({ kind: 'text', x: p.x, y: p.y - 34, text: `+${bonusGold} 🌽 BONUS`, color: '#FFE44D', size: 17, dur: 1.3 });
+    }
+
+    toast(`🎉 ¡Oleada ${state.wave} completada! +${bonusGold} 🌽 · ¡Mejora antes de la Oleada ${state.wave + 1}!`);
+    playSfx('victory');
   }
 
   function toast(msg, broadcast = true) {
@@ -252,10 +323,6 @@ window.GAME = (() => {
     if (broadcast && mode === 'host') {
       N.send({ type: 'toast', msg });
     }
-  }
-
-  function addEffect(fx) {
-    state.effects.push({ age: 0, dur: 0.4, ...fx });
   }
 
   function triggerEmote(key) {
@@ -281,6 +348,7 @@ window.GAME = (() => {
     if (kind === 'atk') return 25 + p.upgAtk * 20;
     if (kind === 'hp') return 25 + p.upgHp * 20;
     if (kind === 'spd') return 30 + p.upgSpd * 25;
+    if (kind === 'cdr') return 35 + (p.upgCdr || 0) * 30;
     if (kind === 'heal') return 15;
     return 999;
   }
@@ -296,6 +364,10 @@ window.GAME = (() => {
   function applyUpgrade(pid, kind) {
     const p = state.players[pid];
     if (!p) return;
+    if (state.phase !== 'intermission') {
+      if (pid === localId) toast('🔒 Mejora disponible al terminar la oleada.', false);
+      return;
+    }
     const cost = getUpgradeCost(p, kind);
     if (p.gold < cost) {
       if (pid === localId) toast('🌽 ¡No tienes suficiente Maíz Dorado!', false);
@@ -304,25 +376,28 @@ window.GAME = (() => {
     p.gold -= cost;
     if (kind === 'atk') {
       p.upgAtk++;
-      addEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '+5 ATQ ⚔️', color: '#FFE44D', dur: 1.0 });
+      hostAddEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '+5 ATQ ⚔️', color: '#FFE44D', dur: 1.0 });
     } else if (kind === 'hp') {
       p.upgHp++;
       p.maxHp += 25;
       p.hp = p.maxHp;
-      addEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '+25 VIDA ❤️', color: '#7EFF9B', dur: 1.0 });
+      hostAddEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '+25 VIDA ❤️', color: '#7EFF9B', dur: 1.0 });
     } else if (kind === 'spd') {
       p.upgSpd++;
-      addEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '+VEL 🪽', color: '#7CE8FF', dur: 1.0 });
+      hostAddEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '+VEL 🪽', color: '#7CE8FF', dur: 1.0 });
+    } else if (kind === 'cdr') {
+      p.upgCdr = (p.upgCdr || 0) + 1;
+      hostAddEffect({ kind: 'text', x: p.x, y: p.y - 30, text: '-RECARGA ⚡', color: '#D1A3FF', dur: 1.0 });
     } else if (kind === 'heal') {
       for (const pl of Object.values(state.players)) {
         pl.downed = false;
         pl.reviveProgress = 0;
         pl.hp = pl.maxHp;
-        addEffect({ kind: 'ring', x: pl.x, y: pl.y, r: 58, color: '#6EF087', dur: 0.5 });
+        hostAddEffect({ kind: 'ring', x: pl.x, y: pl.y, r: 58, color: '#6EF087', dur: 0.5 });
       }
       toast(`🥣 ¡${p.name} usó una Semilla Mágica! Equipo curado.`);
     }
-    S.heal();
+    playSfx('heal');
   }
 
   // ===== Network Message Receiver =====
@@ -338,6 +413,8 @@ window.GAME = (() => {
         S.chirp();
       } else if (msg.type === 'buy') {
         applyUpgrade('p2', msg.kind);
+      } else if (msg.type === 'startWave') {
+        startNextWave();
       }
     } else if (mode === 'guest') {
       if (msg.type === 'state') {
@@ -353,7 +430,6 @@ window.GAME = (() => {
   }
 
   function applyHostSnapshot(snap) {
-    // Smoothly interpolate players & enemies on guest
     const nextPlayers = {};
     for (const [id, sp] of Object.entries(snap.players)) {
       const prev = state.players[id];
@@ -380,8 +456,12 @@ window.GAME = (() => {
     if (snap.newEffects && snap.newEffects.length) {
       for (const fx of snap.newEffects) state.effects.push(fx);
     }
+    state.wave = snap.wave;
+    state.phase = snap.phase;
+    state.waveTotal = snap.waveTotal;
+    state.waveRemaining = snap.waveRemaining;
     state.bossTier = snap.bossTier;
-    state.bossDefeatedCount = snap.bossDefeatedCount;
+    state.failedWave = snap.failedWave;
     state.questText = snap.questText;
   }
 
@@ -407,7 +487,7 @@ window.GAME = (() => {
       updatePlayer(p, inp, dt);
     }
 
-    // 2. Co-op Revive & All-Downed Respawn
+    // 2. Co-op Revive & All-Downed Wave Retry
     const p1 = state.players.p1;
     const p2 = state.players.p2;
     if (p1 && p2) {
@@ -416,60 +496,67 @@ window.GAME = (() => {
     }
     const allDown = players.length > 0 && players.every((p) => p.downed);
     if (allDown) {
+      const failedNum = state.wave;
+      state.enemies = [];
+      state.projectiles = [];
+      spawnQueue = [];
+      state.phase = 'intermission';
+      state.wave = Math.max(0, state.wave - 1);
+      state.failedWave = true;
       for (const p of players) {
         p.downed = false;
         p.reviveProgress = 0;
         p.hp = p.maxHp;
-        p.x = W.VILLAGE.x + (p.id === 'p1' ? -35 : 35);
-        p.y = W.VILLAGE.y + 60;
+        p.x = W.VILLAGE.x + (p.id === 'p1' ? -68 : 68);
+        p.y = W.VILLAGE.y + 92;
       }
-      toast('🔥 ¡Regresaron a la hoguera de la Aldea para recuperarse!');
-      playSfx('heal');
+      toast(`💀 ¡Cayeron en la Oleada ${failedNum}! Mejoren su equipo e inténtenlo de nuevo.`);
+      playSfx('hurt');
     }
 
-    // 3. Campfire Healing
+    // 3. Campfire Healing (fast during intermission, gentle during waves)
+    const healRate = state.phase === 'intermission' ? 85 : 10;
     for (const p of players) {
       if (!p.downed && p.hp < p.maxHp) {
         if (Math.hypot(p.x - W.CAMPFIRE.x, p.y - W.CAMPFIRE.y) < 120) {
-          p.hp = Math.min(p.maxHp, p.hp + 26 * dt);
+          p.hp = Math.min(p.maxHp, p.hp + healRate * dt);
         }
       }
     }
 
-    // 4. Update Projectiles
-    updateProjectiles(dt);
+    // 4. Wave Spawning & Completion Check
+    if (state.phase === 'wave') {
+      if (spawnQueue.length > 0) {
+        spawnTimer -= dt;
+        const interval = Math.max(0.35, 0.85 - state.wave * 0.04);
+        if (spawnTimer <= 0 && state.enemies.length < 18) {
+          spawnTimer = interval;
+          spawnWaveEnemy(spawnQueue.shift());
+        }
+      }
+      state.waveRemaining = state.enemies.length + spawnQueue.length;
+      if (state.waveRemaining === 0) {
+        completeWave();
+      }
+    } else {
+      state.waveRemaining = 0;
+    }
 
-    // 5. Update Enemies & Boss
+    // 5. Update Projectiles & Enemies
+    updateProjectiles(dt);
     updateEnemies(dt);
 
-    // 6. Respawn Zone Enemies & Boss
-    for (let zi = 0; zi < W.SPAWN_ZONES.length; zi++) {
-      const z = W.SPAWN_ZONES[zi];
-      const count = state.enemies.filter((e) => e.zoneIdx === zi).length;
-      if (count < z.maxCount && Math.random() < dt * 0.25) {
-        spawnZoneEnemy(zi);
-      }
-    }
-    if (state.bossRespawnTimer > 0) {
-      state.bossRespawnTimer -= dt;
-      if (state.bossRespawnTimer <= 0) {
-        spawnBoss();
-        toast(`👑 ¡El Rey Zorro (Nivel ${state.bossTier}) ha vuelto a la Colina del Norte!`);
-      }
-    }
-
-    // 7. Loot Pickup
+    // 6. Loot Pickup
     for (let i = state.loot.length - 1; i >= 0; i--) {
       const item = state.loot[i];
       item.age += dt;
-      if (item.age > 35) { state.loot.splice(i, 1); continue; }
+      if (item.age > 40) { state.loot.splice(i, 1); continue; }
       for (const p of players) {
         if (p.downed) continue;
         const d = Math.hypot(p.x - item.x, p.y - item.y);
-        if (d < 85) {
-          // gentle magnetic pull
-          item.x += ((p.x - item.x) / (d || 1)) * 220 * dt;
-          item.y += ((p.y - item.y) / (d || 1)) * 220 * dt;
+        if (d < 110) {
+          item.x += ((p.x - item.x) / (d || 1)) * 260 * dt;
+          item.y += ((p.y - item.y) / (d || 1)) * 260 * dt;
         }
         if (d < 26) {
           if (item.kind === 'gold') {
@@ -487,15 +574,21 @@ window.GAME = (() => {
       }
     }
 
-    // 8. Quest Progress Text
-    const maxLvl = Math.max(...players.map((p) => p.lvl));
-    const boss = state.enemies.find((e) => e.isBoss);
-    if (state.bossDefeatedCount > 0) {
-      state.questText = `🏆 ¡Rey Zorro derrotado ${state.bossDefeatedCount}x! Reta al Nivel ${state.bossTier} al Norte`;
-    } else if (maxLvl >= 2 && boss) {
-      state.questText = '👑 ¡Están listos! Sube por el Camino del Norte y derrota al Rey Zorro';
+    // 7. Wave Banner Text
+    const nextNum = state.wave + 1;
+    if (state.phase === 'wave') {
+      if (state.wave % 5 === 0) {
+        state.questText = `👑 OLEADA JEFE ${state.wave} · Enemigos restantes: ${state.waveRemaining}/${state.waveTotal}`;
+      } else {
+        state.questText = `🌊 Oleada ${state.wave} · Enemigos restantes: ${state.waveRemaining}/${state.waveTotal}`;
+      }
+    } else if (state.failedWave) {
+      state.questText = `🛠️ Mejora tu pollito y pulsa para reintentar la Oleada ${nextNum}`;
+    } else if (state.wave === 0) {
+      state.questText = '🏡 ¡Listos! Pulsa "Comenzar Oleada 1" cuando estén preparados';
     } else {
-      state.questText = '🌿 Explora la Pradera (Oeste) o Bosque (Este) y sube a Nv. 2';
+      const bossHint = nextNum % 5 === 0 ? ' (¡JEFE! 👑)' : '';
+      state.questText = `🎉 ¡Oleada ${state.wave} superada! Mejora y comienza la Oleada ${nextNum}${bossHint}`;
     }
   }
 
@@ -543,11 +636,11 @@ window.GAME = (() => {
     p.aimAngle = inp.aimAngle;
     const mag = Math.hypot(inp.dx, inp.dy);
     const spdMult = 1 + p.upgSpd * 0.12;
+    const cdrMult = Math.max(0.4, Math.pow(0.88, p.upgCdr || 0));
     let speed = def.speed * spdMult;
 
-    // Dash
     if (inp.dash && p.dashCd <= 0) {
-      p.dashCd = def.dashCd / (1 + p.upgSpd * 0.08);
+      p.dashCd = (def.dashCd / (1 + p.upgSpd * 0.08)) * cdrMult;
       p.dashTime = 0.18;
       p.invuln = Math.max(p.invuln, 0.24);
       const da = mag > 0.1 ? Math.atan2(inp.dy, inp.dx) : p.aimAngle;
@@ -576,7 +669,6 @@ window.GAME = (() => {
 
     resolveWorldCollision(p);
 
-    // Primary Attack
     if (inp.attack && p.atkCd <= 0) {
       p.atkCd = def.atkCd;
       p.attackAnim = 1;
@@ -594,18 +686,15 @@ window.GAME = (() => {
       }
     }
 
-    // Special Ability
     if (inp.special && p.specialCd <= 0) {
-      p.specialCd = def.specialCd;
+      p.specialCd = def.specialCd * cdrMult;
       p.attackAnim = 1;
       const baseDmg = def.atk + (p.lvl - 1) * 4 + p.upgAtk * 5;
       if (p.cls === 'knight') {
-        // Feather Whirlwind AoE + knockback
         playSfx('swing');
         hostAddEffect({ kind: 'ring', x: p.x, y: p.y, r: 105, color: '#FFE44D', dur: 0.4 });
         meleeHit(p, Math.round(baseDmg * 1.9), 110, Math.PI * 2);
       } else if (p.cls === 'mage') {
-        // Co-op Healing Aura + AoE Burst!
         playSfx('heal');
         hostAddEffect({ kind: 'ring', x: p.x, y: p.y, r: 155, color: '#6EF087', dur: 0.65 });
         for (const ally of Object.values(state.players)) {
@@ -623,7 +712,6 @@ window.GAME = (() => {
         }
         meleeHit(p, Math.round(baseDmg * 1.2), 145, Math.PI * 2);
       } else if (p.cls === 'archer') {
-        // 5-Seed Fan Volley
         playSfx('shoot');
         for (let i = -2; i <= 2; i++) {
           spawnProjectile(p.id, 'seed', p.x, p.y, p.aimAngle + i * 0.16, 580, Math.round(baseDmg * 0.95), 7, 0.85);
@@ -675,7 +763,6 @@ window.GAME = (() => {
 
       let remove = pr.life <= 0 || pr.x < 20 || pr.x > W.WIDTH - 20 || pr.y < 20 || pr.y > W.HEIGHT - 20;
 
-      // Obstacle hit
       if (!remove) {
         for (const o of W.obstacles) {
           if (Math.hypot(pr.x - o.x, pr.y - o.y) < pr.r + o.r * 0.8) {
@@ -726,7 +813,6 @@ window.GAME = (() => {
 
   function onEnemyKilled(e) {
     const def = W.ENEMY_TYPES[e.type];
-    // Burst particles
     for (let i = 0; i < (e.isBoss ? 18 : 7); i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 60 + Math.random() * 110;
@@ -742,9 +828,11 @@ window.GAME = (() => {
       });
     }
 
-    // Shared XP to all players!
+    const xpGain = e.xpVal || def.xp;
+    const goldGain = e.goldVal || def.gold;
+
     for (const p of Object.values(state.players)) {
-      p.xp += def.xp;
+      p.xp += xpGain;
       while (p.xp >= p.xpNext) {
         p.xp -= p.xpNext;
         p.lvl++;
@@ -757,40 +845,28 @@ window.GAME = (() => {
       }
     }
 
-    // Drop golden corn & occasional heart
     state.loot.push({
       id: nextEntityId++,
       kind: 'gold',
-      x: e.x + (Math.random() - 0.5) * 20,
-      y: e.y + (Math.random() - 0.5) * 20,
-      val: def.gold,
+      x: e.x + (Math.random() - 0.5) * 18,
+      y: e.y + (Math.random() - 0.5) * 18,
+      val: goldGain,
       age: 0
     });
-    if (Math.random() < (e.isBoss ? 1 : 0.28)) {
+    if (Math.random() < (e.isBoss ? 1 : 0.25)) {
       state.loot.push({
         id: nextEntityId++,
         kind: 'heart',
-        x: e.x + (Math.random() - 0.5) * 30,
-        y: e.y + (Math.random() - 0.5) * 30,
+        x: e.x + (Math.random() - 0.5) * 28,
+        y: e.y + (Math.random() - 0.5) * 28,
         val: 1,
         age: 0
       });
-    }
-
-    if (e.isBoss) {
-      state.bossDefeatedCount++;
-      state.bossTier++;
-      state.bossRespawnTimer = 25;
-      toast(`🏆 ¡VICTORIA! ¡Derrotaron al Rey Zorro! (+${def.gold} Maíz y +${def.xp} XP)`);
-      playSfx('victory');
     }
   }
 
   function damagePlayer(p, dmg) {
     if (p.downed || p.invuln > 0) return;
-    // Village is safe
-    if (Math.hypot(p.x - W.VILLAGE.x, p.y - W.VILLAGE.y) < W.VILLAGE.r - 15) return;
-
     p.hp = Math.max(0, p.hp - dmg);
     p.hurtFlash = 1;
     p.invuln = 0.55;
@@ -800,8 +876,7 @@ window.GAME = (() => {
     if (p.hp <= 0) {
       p.downed = true;
       p.reviveProgress = 0;
-      const hasPartner = Object.keys(state.players).length > 1;
-      if (hasPartner) {
+      if (Object.keys(state.players).length > 1) {
         toast(`💫 ¡${p.name} cayó aturdido! Acércate a él para revivirlo.`);
       }
     }
@@ -811,15 +886,13 @@ window.GAME = (() => {
     const alivePlayers = Object.values(state.players).filter((p) => !p.downed);
 
     for (const e of state.enemies) {
-      const def = W.ENEMY_TYPES[e.type];
       if (e.hurtFlash > 0) e.hurtFlash = Math.max(0, e.hurtFlash - dt * 4);
       if (e.atkCd > 0) e.atkCd -= dt;
 
-      // Find nearest alive player outside safe village
+      // In wave mode, all enemies actively hunt the nearest alive player!
       let target = null;
-      let bestDist = def.aggro;
+      let bestDist = Infinity;
       for (const p of alivePlayers) {
-        if (Math.hypot(p.x - W.VILLAGE.x, p.y - W.VILLAGE.y) < W.VILLAGE.r - 10) continue;
         const d = Math.hypot(p.x - e.x, p.y - e.y);
         if (d < bestDist) {
           bestDist = d;
@@ -836,49 +909,21 @@ window.GAME = (() => {
         e.x += (dx / d) * e.speed * dt;
         e.y += (dy / d) * e.speed * dt;
         if (d < e.r + target.r + 4 && e.atkCd <= 0) {
-          e.atkCd = 1.05;
+          e.atkCd = 1.0;
           damagePlayer(target, e.atk);
         }
-      } else {
-        // Gentle wander near home
-        e.wanderTimer -= dt;
-        if (e.wanderTimer <= 0) {
-          e.wanderTimer = 1.6 + Math.random() * 2.2;
-          const dh = Math.hypot(e.homeX - e.x, e.homeY - e.y);
-          e.wanderAngle = dh > 140 ? Math.atan2(e.homeY - e.y, e.homeX - e.x) : Math.random() * Math.PI * 2;
-        }
-        e.x += Math.cos(e.wanderAngle) * e.speed * 0.35 * dt;
-        e.y += Math.sin(e.wanderAngle) * e.speed * 0.35 * dt;
       }
 
-      // Keep regular enemies out of village safe zone
-      const dv = Math.hypot(e.x - W.VILLAGE.x, e.y - W.VILLAGE.y);
-      if (dv < W.VILLAGE.r + e.r) {
-        const push = (W.VILLAGE.r + e.r) - dv;
-        e.x += ((e.x - W.VILLAGE.x) / (dv || 1)) * push;
-        e.y += ((e.y - W.VILLAGE.y) / (dv || 1)) * push;
-      }
       resolveWorldCollision(e);
     }
   }
 
   function updateBossAI(boss, target, dist, dt) {
-    if (!target) {
-      // Return to arena center & regenerate slowly
-      const dh = Math.hypot(W.BOSS_ARENA.x - boss.x, W.BOSS_ARENA.y - boss.y);
-      if (dh > 12) {
-        boss.x += ((W.BOSS_ARENA.x - boss.x) / dh) * boss.speed * 0.7 * dt;
-        boss.y += ((W.BOSS_ARENA.y - boss.y) / dh) * boss.speed * 0.7 * dt;
-      }
-      boss.hp = Math.min(boss.maxHp, boss.hp + 15 * dt);
-      boss.telegraph = 0;
-      return;
-    }
+    if (!target) return;
 
     if (boss.telegraph > 0) {
       boss.telegraph -= dt;
       if (boss.telegraph <= 0) {
-        // Release shockwave + radial fire orbs!
         playSfx('bossRoar');
         hostAddEffect({ kind: 'ring', x: boss.x, y: boss.y, r: boss.telegraphRadius, color: '#FF5722', dur: 0.5 });
         for (const p of Object.values(state.players)) {
@@ -886,19 +931,19 @@ window.GAME = (() => {
             damagePlayer(p, Math.round(boss.atk * 1.35));
           }
         }
-        const orbs = 6 + Math.min(4, state.bossTier);
+        const orbs = 6 + Math.min(6, state.bossTier * 2);
         for (let i = 0; i < orbs; i++) {
           const a = (i / orbs) * Math.PI * 2 + simTime;
-          spawnProjectile('enemy', 'fire', boss.x, boss.y, a, 240, Math.round(boss.atk * 0.8), 10, 1.8);
+          spawnProjectile('enemy', 'fire', boss.x, boss.y, a, 250, Math.round(boss.atk * 0.8), 10, 1.9);
         }
       }
       return;
     }
 
     boss.specialCd -= dt;
-    if (boss.specialCd <= 0 && dist < 340) {
-      boss.specialCd = Math.max(3.6, 5.8 - state.bossTier * 0.35);
-      boss.telegraph = 1.05;
+    if (boss.specialCd <= 0 && dist < 380) {
+      boss.specialCd = Math.max(3.2, 5.2 - state.bossTier * 0.35);
+      boss.telegraph = 1.0;
       return;
     }
 
@@ -909,7 +954,7 @@ window.GAME = (() => {
     boss.y += (dy / d) * boss.speed * dt;
 
     if (d < boss.r + target.r + 6 && boss.atkCd <= 0) {
-      boss.atkCd = 1.15;
+      boss.atkCd = 1.1;
       damagePlayer(target, boss.atk);
     }
   }
@@ -940,7 +985,6 @@ window.GAME = (() => {
     if (mode === 'solo' || mode === 'host') {
       updateSimulation(dt);
     } else if (mode === 'guest') {
-      // Guest sends input at ~30 Hz
       inputSyncTimer += dt;
       if (inputSyncTimer >= 0.033) {
         inputSyncTimer = 0;
@@ -950,7 +994,6 @@ window.GAME = (() => {
       }
     }
 
-    // Host broadcasts snapshot at ~22 Hz
     if (mode === 'host' && N.isConnected()) {
       netSyncTimer += dt;
       if (netSyncTimer >= 0.045) {
@@ -963,8 +1006,12 @@ window.GAME = (() => {
             projectiles: state.projectiles,
             loot: state.loot,
             newEffects: pendingEffectsForGuest,
+            wave: state.wave,
+            phase: state.phase,
+            waveTotal: state.waveTotal,
+            waveRemaining: state.waveRemaining,
             bossTier: state.bossTier,
-            bossDefeatedCount: state.bossDefeatedCount,
+            failedWave: state.failedWave,
             questText: state.questText
           }
         });
@@ -974,7 +1021,6 @@ window.GAME = (() => {
       pendingEffectsForGuest = [];
     }
 
-    // Update visual effects (on both host & guest)
     for (let i = state.effects.length - 1; i >= 0; i--) {
       const fx = state.effects[i];
       fx.age += dt;
@@ -984,7 +1030,6 @@ window.GAME = (() => {
       if (fx.age >= fx.dur) state.effects.splice(i, 1);
     }
 
-    // Smooth camera follow
     const me = state.players[localId] || Object.values(state.players)[0];
     if (me) {
       const targetX = Math.max(0, Math.min(W.WIDTH - canvas.width, me.x - canvas.width / 2));
@@ -1007,10 +1052,8 @@ window.GAME = (() => {
     R.drawTerrain(ctx, cam, canvas.width, canvas.height, simTime);
     R.drawCampfire(ctx, simTime);
 
-    // Loot
     for (const item of state.loot) R.drawLoot(ctx, item, simTime);
 
-    // Depth-sorted entities (obstacles, NPCs, enemies, players)
     const drawables = [];
     for (const o of W.obstacles) {
       if (o.x > cam.x - 80 && o.x < cam.x + canvas.width + 80 && o.y > cam.y - 80 && o.y < cam.y + canvas.height + 80) {
@@ -1033,13 +1076,11 @@ window.GAME = (() => {
     drawables.sort((a, b) => a.y - b.y);
     for (const d of drawables) d.draw();
 
-    // Projectiles & VFX
     for (const pr of state.projectiles) R.drawProjectile(ctx, pr);
     R.drawEffects(ctx, state.effects);
 
     ctx.restore();
 
-    // Minimap
     if (mmCtx) R.drawMinimap(mmCtx, state, localId);
   }
 
@@ -1054,6 +1095,7 @@ window.GAME = (() => {
   return {
     init,
     start,
+    startNextWave,
     localInput,
     screenToWorldAim,
     handleNetMessage,

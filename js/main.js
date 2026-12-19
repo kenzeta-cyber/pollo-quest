@@ -228,11 +228,27 @@
     muteBtn.textContent = muted ? '🔇' : '🔊';
   });
 
-  // ===== Shop Modal =====
+  // ===== Intermission & Shop Modal =====
+  const intermissionBar = document.getElementById('intermissionBar');
+  const nextWaveBtn = document.getElementById('nextWaveBtn');
+  const openShopBannerBtn = document.getElementById('openShopBannerBtn');
+
+  nextWaveBtn.addEventListener('click', () => {
+    toggleShop(false);
+    G.startNextWave();
+  });
+
+  openShopBannerBtn.addEventListener('click', () => toggleShop(true));
+
   function toggleShop(force) {
-    const open = force !== undefined ? force : shopModal.classList.contains('hidden');
-    shopModal.classList.toggle('hidden', !open);
-    if (open) refreshShopUI();
+    const st = G.getState();
+    const wantOpen = force !== undefined ? force : shopModal.classList.contains('hidden');
+    if (wantOpen && st.phase !== 'intermission') {
+      showToast('🔒 La tienda se abre al terminar todos los enemigos de la oleada.');
+      return;
+    }
+    shopModal.classList.toggle('hidden', !wantOpen);
+    if (wantOpen) refreshShopUI();
   }
 
   shopToggleBtn.addEventListener('click', () => toggleShop());
@@ -253,20 +269,24 @@
     document.getElementById('upgAtkLvl').textContent = `Nv. ${me.upgAtk}`;
     document.getElementById('upgHpLvl').textContent = `Nv. ${me.upgHp}`;
     document.getElementById('upgSpdLvl').textContent = `Nv. ${me.upgSpd}`;
+    document.getElementById('upgCdrLvl').textContent = `Nv. ${me.upgCdr || 0}`;
 
     const atkC = G.getUpgradeCost(me, 'atk');
     const hpC = G.getUpgradeCost(me, 'hp');
     const spdC = G.getUpgradeCost(me, 'spd');
+    const cdrC = G.getUpgradeCost(me, 'cdr');
     const healC = G.getUpgradeCost(me, 'heal');
 
     document.getElementById('buyAtkBtn').textContent = `🌽 ${atkC}`;
     document.getElementById('buyHpBtn').textContent = `🌽 ${hpC}`;
     document.getElementById('buySpdBtn').textContent = `🌽 ${spdC}`;
+    document.getElementById('buyCdrBtn').textContent = `🌽 ${cdrC}`;
     document.getElementById('buyHealBtn').textContent = `🌽 ${healC}`;
 
     document.getElementById('buyAtkBtn').disabled = me.gold < atkC;
     document.getElementById('buyHpBtn').disabled = me.gold < hpC;
     document.getElementById('buySpdBtn').disabled = me.gold < spdC;
+    document.getElementById('buyCdrBtn').disabled = me.gold < cdrC;
     document.getElementById('buyHealBtn').disabled = me.gold < healC;
   }
 
@@ -426,13 +446,32 @@
       p2Card.classList.add('hidden');
     }
 
-    // Quest & Boss Bar
-    document.getElementById('questText').textContent = st.questText;
+    // Wave Banner & Intermission Controls
+    document.getElementById('waveText').textContent = st.questText;
+    const isIntermission = st.phase === 'intermission';
+    intermissionBar.classList.toggle('hidden', !isIntermission);
+    shopToggleBtn.disabled = !isIntermission;
+    shopToggleBtn.textContent = isIntermission ? '🛠️ Tienda' : '🔒 Tienda';
+
+    if (isIntermission) {
+      const nextNum = st.wave + 1;
+      const isBossNext = nextNum % 5 === 0;
+      if (st.failedWave) {
+        nextWaveBtn.textContent = `🔄 Reintentar Oleada ${nextNum}`;
+      } else if (isBossNext) {
+        nextWaveBtn.textContent = `👑 Comenzar Oleada Jefe ${nextNum}`;
+      } else {
+        nextWaveBtn.textContent = `⚔️ Comenzar Oleada ${nextNum}`;
+      }
+    } else if (!shopModal.classList.contains('hidden')) {
+      shopModal.classList.add('hidden');
+    }
+
     const boss = st.enemies.find((e) => e.isBoss);
     const bossWrap = document.getElementById('bossBarWrap');
-    if (boss && Math.hypot(me.x - boss.x, me.y - boss.y) < 520) {
+    if (boss) {
       bossWrap.classList.remove('hidden');
-      document.getElementById('bossTitle').textContent = `👑 REY ZORRO DE PLASTILINA (Nv. ${st.bossTier})`;
+      document.getElementById('bossTitle').textContent = `👑 REY ZORRO DE PLASTILINA (Oleada ${st.wave})`;
       document.getElementById('bossHpFill').style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
       document.getElementById('bossHpText').textContent = `${Math.ceil(boss.hp)}/${boss.maxHp}`;
     } else {
